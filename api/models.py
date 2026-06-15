@@ -26,6 +26,10 @@ class CategorizeQuestionResponse(BaseModel):
     question: str
     code: str
     category: str
+    ollama_total_duration_ms: float | None = None
+    ollama_load_duration_ms: float | None = None
+    ollama_prompt_eval_duration_ms: float | None = None
+    ollama_eval_duration_ms: float | None = None
 
 
 class AvailableModel(BaseModel):

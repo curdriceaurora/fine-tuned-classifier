@@ -1,13 +1,42 @@
 from collections import Counter
+from dataclasses import dataclass
 
 from sklearn.model_selection import train_test_split
+
+
+@dataclass
+class SplitRecordsResult:
+    train_records: list[dict]
+    validation_records: list[dict]
+    test_records: list[dict]
+
+    @property
+    def raw_train_records(self) -> list[dict]:
+        return [dict(record) for record in self.train_records]
+
+    @property
+    def raw_validation_records(self) -> list[dict]:
+        return [dict(record) for record in self.validation_records]
+
+    @property
+    def raw_test_records(self) -> list[dict]:
+        return [dict(record) for record in self.test_records]
 
 
 class DataSplitHandler:
     @staticmethod
     def split_records(records, seed):
+        split_result = DataSplitHandler.split_records_result(records, seed)
+        return (
+            split_result.train_records,
+            split_result.validation_records,
+            split_result.test_records,
+        )
+
+    @staticmethod
+    def split_records_result(records, seed):
         if not records:
-            return [], [], []
+            return SplitRecordsResult([], [], [])
 
         missing_group_id = [record["question"] for record in records if not record.get("group_id")]
         if missing_group_id:
@@ -69,4 +98,4 @@ class DataSplitHandler:
         validation_records = expand(validation_groups)
         test_records = expand(test_groups)
 
-        return train_records, validation_records, test_records
+        return SplitRecordsResult(train_records, validation_records, test_records)

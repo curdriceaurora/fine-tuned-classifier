@@ -76,6 +76,30 @@ The pipeline writes artifacts under:
 
 The final Ollama model is created with the same name you pass via `-ModelName`.
 
+## Feedback Workflow
+
+Stage user-reported misclassifications in:
+
+- `fine-tuning/data/user_feedback_candidates.json`
+
+Each candidate can include:
+
+- the reported question
+- predicted category
+- correct category
+- a failure-pattern tag
+- a proposed `group_id`
+- a small paraphrase family for curated training additions
+
+Trusted feedback candidates are merged automatically in memory when `fine-tuning/train_categories.py` runs.
+Their `curated_training_examples` are injected into `train_records` after the grouped split, and their `suggested_eval_holdout_examples` are injected into `test_records` after the split.
+
+If you want to persist the trusted feedback examples into the static training dataset ahead of time:
+
+```powershell
+python fine-tuning/merge_feedback_candidates.py
+```
+
 ## API
 
 Install the API dependencies:

@@ -190,6 +190,7 @@ def write_report(config: pytest.Config) -> None:
             "started_at": started_at.isoformat(),
             "finished_at": finished_at.isoformat(),
             "duration_seconds": round((finished_at - started_at).total_seconds(), 2),
+            "primary_timing_metric": "inference_duration_ms",
         },
         "summary": summary,
         "summaries": summaries,
@@ -225,14 +226,14 @@ def render_markdown_report(report: dict[str, Any]) -> str:
 
     lines.extend(
         [
-            "| Scenario | Model | Kind | Label Mode | Correct | Incorrect | Accuracy | Avg ms | Max ms |",
+            "| Scenario | Model | Kind | Label Mode | Correct | Incorrect | Accuracy | Avg inference ms | Max inference ms |",
             "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
 
     for item in summaries:
         lines.append(
-            "| {scenario} | {model_name} | {model_kind} | {label_mode} | {correct} | {incorrect} | {accuracy:.2%} | {avg_ms} | {max_ms} |".format(
+            "| {scenario} | {model_name} | {model_kind} | {label_mode} | {correct} | {incorrect} | {accuracy:.2%} | {avg_inference_ms} | {max_inference_ms} |".format(
                 scenario=escape_markdown_cell(item.get("scenario", "")),
                 model_name=escape_markdown_cell(item.get("model_name", "")),
                 model_kind=escape_markdown_cell(item.get("model_kind", "")),
@@ -240,8 +241,8 @@ def render_markdown_report(report: dict[str, Any]) -> str:
                 correct=item.get("correct", 0),
                 incorrect=item.get("incorrect", 0),
                 accuracy=item.get("accuracy", 0.0),
-                avg_ms=item.get("average_duration_ms", 0.0),
-                max_ms=item.get("max_duration_ms", 0.0),
+                avg_inference_ms=item.get("average_inference_duration_ms", 0.0),
+                max_inference_ms=item.get("max_inference_duration_ms", 0.0),
             )
         )
 
@@ -266,7 +267,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
                 "",
                 "### Correct Responses",
                 "",
-                "| Case | Question | Expected | Predicted | Code | Time ms |",
+                "| Case | Question | Expected | Predicted | Code | Inference ms |",
                 "| --- | --- | --- | --- | --- | ---: |",
             ]
         )
@@ -274,13 +275,13 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         correct_results = [result for result in model_results if result["correct"]]
         for result in correct_results:
             lines.append(
-                "| {case_id} | {question} | {expected} | {predicted} | {code} | {duration_ms} |".format(
+                "| {case_id} | {question} | {expected} | {predicted} | {code} | {inference_ms} |".format(
                     case_id=result["case_id"],
                     question=escape_markdown_cell(result["question"]),
                     expected=escape_markdown_cell(result["expected_category"]),
                     predicted=escape_markdown_cell(result["predicted_category"] or ""),
                     code=escape_markdown_cell(result["predicted_code"] or ""),
-                    duration_ms=result["duration_ms"],
+                    inference_ms=result.get("inference_duration_ms", ""),
                 )
             )
         if not correct_results:
@@ -291,7 +292,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
                 "",
                 "### Incorrect Responses",
                 "",
-                "| Case | Question | Expected | Predicted | Code | Status | Time ms | Error |",
+                "| Case | Question | Expected | Predicted | Code | Status | Inference ms | Error |",
                 "| --- | --- | --- | --- | --- | ---: | ---: | --- |",
             ]
         )
@@ -299,14 +300,14 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         incorrect_results = [result for result in model_results if not result["correct"]]
         for result in incorrect_results:
             lines.append(
-                "| {case_id} | {question} | {expected} | {predicted} | {code} | {status} | {duration_ms} | {error} |".format(
+                "| {case_id} | {question} | {expected} | {predicted} | {code} | {status} | {inference_ms} | {error} |".format(
                     case_id=result["case_id"],
                     question=escape_markdown_cell(result["question"]),
                     expected=escape_markdown_cell(result["expected_category"]),
                     predicted=escape_markdown_cell(result["predicted_category"] or ""),
                     code=escape_markdown_cell(result["predicted_code"] or ""),
                     status=result["status_code"] if result["status_code"] is not None else "",
-                    duration_ms=result["duration_ms"],
+                    inference_ms=result.get("inference_duration_ms", ""),
                     error=escape_markdown_cell(result["error"] or ""),
                 )
             )
@@ -331,7 +332,11 @@ def build_model_summaries(results: list[dict[str, Any]]) -> list[dict[str, Any]]
     for (scenario, model_kind, model_name, label_mode), model_results in grouped_results.items():
         correct_count = sum(1 for result in model_results if result["correct"])
         total_count = len(model_results)
-        durations = [result["duration_ms"] for result in model_results]
+        inference_durations = [
+            result["inference_duration_ms"]
+            for result in model_results
+            if result.get("inference_duration_ms") is not None
+        ]
         summaries.append(
             {
                 "scenario": scenario,
@@ -342,8 +347,12 @@ def build_model_summaries(results: list[dict[str, Any]]) -> list[dict[str, Any]]
                 "correct": correct_count,
                 "incorrect": total_count - correct_count,
                 "accuracy": round(correct_count / total_count, 4) if total_count else 0.0,
-                "average_duration_ms": round(mean(durations), 2) if durations else 0.0,
-                "max_duration_ms": round(max(durations), 2) if durations else 0.0,
+                "average_inference_duration_ms": (
+                    round(mean(inference_durations), 2) if inference_durations else None
+                ),
+                "max_inference_duration_ms": (
+                    round(max(inference_durations), 2) if inference_durations else None
+                ),
             }
         )
 

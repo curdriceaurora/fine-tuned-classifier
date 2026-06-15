@@ -6,6 +6,21 @@ from time import perf_counter
 import httpx
 
 
+def get_inference_duration_ms(response_json: dict[str, object]) -> float | None:
+    prompt_eval_duration_ms = response_json.get("ollama_prompt_eval_duration_ms")
+    eval_duration_ms = response_json.get("ollama_eval_duration_ms")
+
+    if isinstance(prompt_eval_duration_ms, (int, float)) and isinstance(
+        eval_duration_ms, (int, float)
+    ):
+        return round(float(prompt_eval_duration_ms) + float(eval_duration_ms), 2)
+
+    if isinstance(eval_duration_ms, (int, float)):
+        return round(float(eval_duration_ms), 2)
+
+    return None
+
+
 def test_categorize_question(
     case: dict[str, object],
     model_target: dict[str, str],
@@ -30,6 +45,9 @@ def test_categorize_question(
     status_code = None
     predicted_category = None
     predicted_code = None
+    inference_duration_ms = None
+    ollama_eval_duration_ms = None
+    ollama_prompt_eval_duration_ms = None
     error = None
 
     try:
@@ -42,6 +60,9 @@ def test_categorize_question(
         if response.is_success:
             predicted_category = response_json.get("category")
             predicted_code = response_json.get("code")
+            ollama_prompt_eval_duration_ms = response_json.get("ollama_prompt_eval_duration_ms")
+            ollama_eval_duration_ms = response_json.get("ollama_eval_duration_ms")
+            inference_duration_ms = get_inference_duration_ms(response_json)
         else:
             detail = response_json.get("detail", response.text)
             error = detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)
@@ -66,7 +87,10 @@ def test_categorize_question(
             "predicted_category": predicted_category,
             "predicted_code": predicted_code,
             "correct": correct,
-            "duration_ms": duration_ms,
+            "duration_ms": inference_duration_ms,
+            "inference_duration_ms": inference_duration_ms,
+            "ollama_prompt_eval_duration_ms": ollama_prompt_eval_duration_ms,
+            "ollama_eval_duration_ms": ollama_eval_duration_ms,
             "status_code": status_code,
             "error": error,
         }

@@ -12,6 +12,12 @@ from trl import SFTTrainer, SFTConfig
 from domain.categories import CATEGORY_OUTPUT_CODES
 from handlers.data_split_handler import DataSplitHandler
 from handlers.prompt_handler import PromptHandler
+from merge_feedback_candidates import (
+    DEFAULT_FEEDBACK_PATH,
+    append_unique_records,
+    build_feedback_records,
+    load_json,
+)
 
 
 BASE_MODEL = "Qwen/Qwen3-0.6B"
@@ -158,6 +164,34 @@ def write_json(path, payload):
         file.write("\n")
 
 
+def print_metrics_summary(report):
+    validation_metrics = report["validation_metrics"]
+    test_metrics = report["test_metrics"]
+
+    print("Metrics summary:")
+    print(
+        "  Validation: "
+        f"{validation_metrics['correct']}/{validation_metrics['examples']} "
+        f"correct ({validation_metrics['accuracy']:.3f}), "
+        f"invalid={validation_metrics['invalid_predictions']}"
+    )
+    print(
+        "  Test: "
+        f"{test_metrics['correct']}/{test_metrics['examples']} "
+        f"correct ({test_metrics['accuracy']:.3f}), "
+        f"invalid={test_metrics['invalid_predictions']}"
+    )
+    print(
+        "  Feedback injections: "
+        f"train={report['injected_feedback_training_examples']}, "
+        f"test={report['injected_feedback_test_examples']}"
+    )
+    if report["feedback_candidate_ids"]:
+        print("  Feedback candidates:")
+        for candidate_id in report["feedback_candidate_ids"]:
+            print(f"    - {candidate_id}")
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Fine-tune the category model with Unsloth.")
     parser.add_argument("--base-model", default=BASE_MODEL)
@@ -210,10 +244,39 @@ def main():
 
     full_dataset = load_dataset("json", data_files=str(args.data_path), split="train")
     all_records = [dict(record) for record in full_dataset]
-    train_records, validation_records, test_records = DataSplitHandler.split_records(all_records, args.seed)
+    feedback_path = args.data_path.parent / DEFAULT_FEEDBACK_PATH.name
+    feedback_training_records: list[dict] = []
+    feedback_holdout_records: list[dict] = []
+    feedback_candidate_ids: list[str] = []
+    if feedback_path.exists():
+        feedback_rows = load_json(feedback_path)
+        (
+            feedback_training_records,
+            feedback_holdout_records,
+            feedback_candidate_ids,
+        ) = build_feedback_records(
+            feedback_rows,
+        )
 
+    split_result = DataSplitHandler.split_records_result(all_records, args.seed)
+    raw_train_records = split_result.raw_train_records
+    raw_validation_records = split_result.raw_validation_records
+    raw_test_records = split_result.raw_test_records
+
+    train_records, injected_training_examples = append_unique_records(
+        raw_train_records,
+        feedback_training_records,
+    )
+    test_records, injected_test_examples = append_unique_records(
+        raw_test_records,
+        feedback_holdout_records,
+    )
+
+    write_json(reports_dir / "train_split_raw.json", raw_train_records)
+    write_json(reports_dir / "validation_split_raw.json", raw_validation_records)
+    write_json(reports_dir / "test_split_raw.json", raw_test_records)
     write_json(reports_dir / "train_split.json", train_records)
-    write_json(reports_dir / "validation_split.json", validation_records)
+    write_json(reports_dir / "validation_split.json", raw_validation_records)
     write_json(reports_dir / "test_split.json", test_records)
 
     train_dataset = Dataset.from_list(train_records)
@@ -222,7 +285,7 @@ def main():
         fn_kwargs={"eos_token": tokenizer.eos_token or "", "label_mode": args.label_mode},
         remove_columns=train_dataset.column_names,
     )
-    validation_dataset = Dataset.from_list(validation_records)
+    validation_dataset = Dataset.from_list(raw_validation_records)
     validation_dataset = validation_dataset.map(
         format_example,
         fn_kwargs={"eos_token": tokenizer.eos_token or "", "label_mode": args.label_mode},
@@ -274,7 +337,7 @@ def main():
     FastLanguageModel.for_inference(model)
 
     validation_metrics, validation_predictions = evaluate_split(
-        model, tokenizer, validation_records, args.label_mode
+        model, tokenizer, raw_validation_records, args.label_mode
     )
 
     test_metrics, test_predictions = evaluate_split(
@@ -286,10 +349,19 @@ def main():
         "data_path": str(args.data_path),
         "label_mode": args.label_mode,
         "seed": args.seed,
+        "feedback_candidates_path": str(feedback_path),
+        "feedback_candidate_ids": feedback_candidate_ids,
+        "injected_feedback_training_examples": injected_training_examples,
+        "injected_feedback_test_examples": injected_test_examples,
         "split_sizes": {
             "train": len(train_records),
-            "validation": len(validation_records),
+            "validation": len(raw_validation_records),
             "test": len(test_records),
+        },
+        "raw_split_sizes": {
+            "train": len(raw_train_records),
+            "validation": len(raw_validation_records),
+            "test": len(raw_test_records),
         },
         "validation_metrics": validation_metrics,
         "test_metrics": test_metrics,
@@ -309,6 +381,7 @@ def main():
     print(f"LoRA adapter saved to: {lora_dir}")
     print(f"Validation accuracy: {validation_metrics['accuracy']:.3f}")
     print(f"Test accuracy: {test_metrics['accuracy']:.3f}")
+    print_metrics_summary(report)
     print(f"Reports saved to: {reports_dir}")
 
 

@@ -30,6 +30,12 @@ VALID_CATEGORIES = set(CATEGORY_OUTPUT_CODES)
 app = FastAPI(title="Question Categorization API", version="1.0.0")
 
 
+def nanos_to_ms(value: object) -> float | None:
+    if not isinstance(value, (int, float)):
+        return None
+    return round(float(value) / 1_000_000, 2)
+
+
 def normalize_code_prediction(text: str) -> str:
     cleaned = text.strip()
     if not cleaned:
@@ -135,7 +141,8 @@ async def categorize_question(
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Unable to reach Ollama: {exc}") from exc
 
-    raw_response = response.json().get("response", "")
+    ollama_response = response.json()
+    raw_response = ollama_response.get("response", "")
     category, code = extract_prediction(raw_response, request.label_mode)
     if category is None:
         invalid_value = code if request.label_mode == "code" else raw_response.strip()
@@ -157,4 +164,8 @@ async def categorize_question(
         question=request.question,
         code=code,
         category=category,
+        ollama_total_duration_ms=nanos_to_ms(ollama_response.get("total_duration")),
+        ollama_load_duration_ms=nanos_to_ms(ollama_response.get("load_duration")),
+        ollama_prompt_eval_duration_ms=nanos_to_ms(ollama_response.get("prompt_eval_duration")),
+        ollama_eval_duration_ms=nanos_to_ms(ollama_response.get("eval_duration")),
     )

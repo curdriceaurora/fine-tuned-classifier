@@ -2,7 +2,7 @@ fine-tuning/outputs/
 fine-tuning/.cache/
 ollama/
 unsloth_compiled_cache
-fine-tuning/data/category_train.json
+fine-tuning/data/*.json
 **/__pycache__
 eval/*.json
 eval/reports/
