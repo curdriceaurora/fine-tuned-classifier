@@ -1,6 +1,7 @@
 import argparse
 import inspect
 import json
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -8,6 +9,10 @@ import torch
 from datasets import Dataset, load_dataset
 from unsloth import FastLanguageModel
 from trl import SFTTrainer, SFTConfig
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from domain.categories import CATEGORY_OUTPUT_CODES
 from handlers.data_split_handler import DataSplitHandler
@@ -21,7 +26,7 @@ from merge_feedback_candidates import (
 
 
 BASE_MODEL = "Qwen/Qwen3-0.6B"
-DATA_PATH = Path("data/category_train.json")
+DATA_PATH = REPO_ROOT / "data" / "category_train.json"
 MAX_SEQ_LENGTH = 512
 OUTPUT_CODE_TO_CATEGORY = {code: category for category, code in CATEGORY_OUTPUT_CODES.items()}
 VALID_CODES = set(OUTPUT_CODE_TO_CATEGORY)
@@ -186,10 +191,6 @@ def print_metrics_summary(report):
         f"train={report['injected_feedback_training_examples']}, "
         f"test={report['injected_feedback_test_examples']}"
     )
-    if report["feedback_candidate_ids"]:
-        print("  Feedback candidates:")
-        for candidate_id in report["feedback_candidate_ids"]:
-            print(f"    - {candidate_id}")
 
 
 def parse_args():
@@ -247,15 +248,10 @@ def main():
     feedback_path = args.data_path.parent / DEFAULT_FEEDBACK_PATH.name
     feedback_training_records: list[dict] = []
     feedback_holdout_records: list[dict] = []
-    feedback_candidate_ids: list[str] = []
     if feedback_path.exists():
         feedback_rows = load_json(feedback_path)
-        (
-            feedback_training_records,
-            feedback_holdout_records,
-            feedback_candidate_ids,
-        ) = build_feedback_records(
-            feedback_rows,
+        feedback_training_records, feedback_holdout_records = build_feedback_records(
+            feedback_rows
         )
 
     split_result = DataSplitHandler.split_records_result(all_records, args.seed)
@@ -350,7 +346,6 @@ def main():
         "label_mode": args.label_mode,
         "seed": args.seed,
         "feedback_candidates_path": str(feedback_path),
-        "feedback_candidate_ids": feedback_candidate_ids,
         "injected_feedback_training_examples": injected_training_examples,
         "injected_feedback_test_examples": injected_test_examples,
         "split_sizes": {

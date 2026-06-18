@@ -69,7 +69,7 @@ try {
         "python",
         "/workspace/fine-tuning/train_categories.py",
         "--base-model", $BaseModel,
-        "--data-path", "/workspace/fine-tuning/data/category_train.json",
+        "--data-path", "/workspace/data/category_train.json",
         "--output-dir", $outputDir,
         "--label-mode", $LabelMode
     )

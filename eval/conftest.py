@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -7,6 +8,8 @@ from statistics import mean
 from typing import Any
 
 import pytest
+from openpyxl import Workbook
+from openpyxl.styles import PatternFill
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -15,6 +18,15 @@ ADDITIONAL_TEST_CASES_PATH = REPO_ROOT / "eval" / "categorization_test_cases_add
 REPORTS_DIR = REPO_ROOT / "eval" / "reports"
 REPORT_JSON_PATH = REPORTS_DIR / "categorization_comparison_report.json"
 REPORT_MD_PATH = REPORTS_DIR / "categorization_comparison_report.md"
+LOGISTIC_PROBABILITIES_CSV_PATH = REPORTS_DIR / "logistic_regression_probabilities.csv"
+LOGISTIC_PROBABILITIES_XLSX_PATH = REPORTS_DIR / "logistic_regression_probabilities.xlsx"
+DEFAULT_FINETUNED_CODE_MODEL = "our-house-qwen3-0.6b"
+DEFAULT_LOGISTIC_REGRESSION_MODEL = "logistic_regression"
+PREDICTED_PROBABILITY_FILL = PatternFill(
+    fill_type="solid",
+    start_color="C6EFCE",
+    end_color="C6EFCE",
+)
 
 
 def load_cases_from_path(path: Path) -> list[dict[str, Any]]:
@@ -57,24 +69,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Base URL for the categorization API.",
     )
     group.addoption(
-        "--finetuned-code-model",
-        action="store",
-        default="our-house-qwen3-0.6b",
-        help="Fine-tuned model that emits opaque short codes.",
-    )
-    group.addoption(
-        "--finetuned-category-model",
-        action="store",
-        default="our-house-qwen3-0.6b-category-names",
-        help="Fine-tuned model that emits full category names.",
-    )
-    group.addoption(
-        "--baseline-model",
-        action="store",
-        default="qwen3:0.6b",
-        help="Base model name used for both opaque-code and full-category-name scenarios.",
-    )
-    group.addoption(
         "--num-predict",
         action="store",
         type=int,
@@ -103,36 +97,18 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
             ids=[f"{case['id']:03d}-{case['expected_category']}" for case in cases],
         )
     if "model_target" in metafunc.fixturenames:
-        baseline_model = str(metafunc.config.getoption("--baseline-model"))
-        finetuned_code_model = str(metafunc.config.getoption("--finetuned-code-model"))
-        finetuned_category_model = str(
-            metafunc.config.getoption("--finetuned-category-model")
-        )
-
         model_targets: list[dict[str, str]] = [
             {
                 "scenario": "finetuned-code",
                 "kind": "finetuned",
-                "name": finetuned_code_model,
+                "name": DEFAULT_FINETUNED_CODE_MODEL,
                 "label_mode": "code",
             },
             {
-                "scenario": "finetuned-category",
-                "kind": "finetuned",
-                "name": finetuned_category_model,
-                "label_mode": "category",
-            },
-            {
-                "scenario": "baseline-category",
-                "kind": "baseline",
-                "name": baseline_model,
-                "label_mode": "category",
-            },
-            {
-                "scenario": "baseline-code",
-                "kind": "baseline",
-                "name": baseline_model,
-                "label_mode": "code",
+                "scenario": "logistic-regression",
+                "kind": "logistic_regression",
+                "name": DEFAULT_LOGISTIC_REGRESSION_MODEL,
+                "label_mode": "classifier",
             },
         ]
 
@@ -174,16 +150,11 @@ def write_report(config: pytest.Config) -> None:
     report = {
         "metadata": {
             "api_base_url": str(config.getoption("--api-base-url")),
-            "baseline_model": str(config.getoption("--baseline-model")),
-            "finetuned_code_model": str(config.getoption("--finetuned-code-model")),
-            "finetuned_category_model": str(
-                config.getoption("--finetuned-category-model")
-            ),
+            "logistic_regression_model": DEFAULT_LOGISTIC_REGRESSION_MODEL,
+            "finetuned_code_model": DEFAULT_FINETUNED_CODE_MODEL,
             "scenarios_evaluated": [
                 "finetuned-code",
-                "finetuned-category",
-                "baseline-category",
-                "baseline-code",
+                "logistic-regression",
             ],
             "num_predict": int(config.getoption("--num-predict")),
             "think": bool(config.getoption("--think")),
@@ -199,6 +170,102 @@ def write_report(config: pytest.Config) -> None:
 
     REPORT_JSON_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
     REPORT_MD_PATH.write_text(render_markdown_report(report), encoding="utf-8")
+    write_logistic_probabilities_csv(results)
+    write_logistic_probabilities_xlsx(results)
+
+
+def write_logistic_probabilities_csv(results: list[dict[str, Any]]) -> None:
+    logistic_results = [
+        result for result in results if result.get("scenario") == "logistic-regression"
+    ]
+    probability_columns = sorted(
+        {
+            str(category)
+            for result in logistic_results
+            for category in (result.get("logistic_category_probabilities") or {}).keys()
+        }
+    )
+    fieldnames = [
+        "case_id",
+        "question",
+        "expected_category",
+        "predicted_category",
+        "predicted_code",
+        "correct",
+        "inference_duration_ms",
+    ] + [f"probability_{category}" for category in probability_columns]
+
+    with LOGISTIC_PROBABILITIES_CSV_PATH.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for result in logistic_results:
+            row = {
+                "case_id": result.get("case_id"),
+                "question": result.get("question"),
+                "expected_category": result.get("expected_category"),
+                "predicted_category": result.get("predicted_category"),
+                "predicted_code": result.get("predicted_code"),
+                "correct": result.get("correct"),
+                "inference_duration_ms": result.get("inference_duration_ms"),
+            }
+            probabilities = result.get("logistic_category_probabilities") or {}
+            for category in probability_columns:
+                row[f"probability_{category}"] = probabilities.get(category)
+            writer.writerow(row)
+
+
+def write_logistic_probabilities_xlsx(results: list[dict[str, Any]]) -> None:
+    logistic_results = [
+        result for result in results if result.get("scenario") == "logistic-regression"
+    ]
+    probability_columns = sorted(
+        {
+            str(category)
+            for result in logistic_results
+            for category in (result.get("logistic_category_probabilities") or {}).keys()
+        }
+    )
+    headers = [
+        "case_id",
+        "question",
+        "expected_category",
+        "predicted_category",
+        "predicted_code",
+        "correct",
+        "inference_duration_ms",
+    ] + [f"probability_{category}" for category in probability_columns]
+
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = "logistic_probabilities"
+    worksheet.append(headers)
+
+    probability_column_indexes = {
+        category: headers.index(f"probability_{category}") + 1 for category in probability_columns
+    }
+
+    for result in logistic_results:
+        probabilities = result.get("logistic_category_probabilities") or {}
+        row = [
+            result.get("case_id"),
+            result.get("question"),
+            result.get("expected_category"),
+            result.get("predicted_category"),
+            result.get("predicted_code"),
+            result.get("correct"),
+            result.get("inference_duration_ms"),
+        ] + [probabilities.get(category) for category in probability_columns]
+        worksheet.append(row)
+
+        predicted_category = result.get("predicted_category")
+        if predicted_category in probability_column_indexes:
+            predicted_cell = worksheet.cell(
+                row=worksheet.max_row,
+                column=probability_column_indexes[str(predicted_category)],
+            )
+            predicted_cell.fill = PREDICTED_PROBABILITY_FILL
+
+    workbook.save(LOGISTIC_PROBABILITIES_XLSX_PATH)
 
 
 def render_markdown_report(report: dict[str, Any]) -> str:
@@ -211,8 +278,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         "",
         f"- API base URL: `{metadata['api_base_url']}`",
         f"- Fine-tuned code model: `{metadata['finetuned_code_model']}`",
-        f"- Fine-tuned category model: `{metadata['finetuned_category_model']}`",
-        f"- Baseline model: `{metadata['baseline_model']}`",
+        f"- Logistic regression model: `{metadata['logistic_regression_model']}`",
         f"- Scenarios evaluated: `{', '.join(metadata['scenarios_evaluated'])}`",
         f"- num_predict: `{metadata['num_predict']}`",
         f"- think: `{metadata['think']}`",
@@ -226,14 +292,14 @@ def render_markdown_report(report: dict[str, Any]) -> str:
 
     lines.extend(
         [
-            "| Scenario | Model | Kind | Label Mode | Correct | Incorrect | Accuracy | Avg inference ms | Max inference ms |",
-            "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
+            "| Scenario | Model | Kind | Label Mode | Correct | Incorrect | Accuracy | Avg inference ms | Max inference ms | Avg embedding ms | Avg predict ms | Avg predict_proba ms |",
+            "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
 
     for item in summaries:
         lines.append(
-            "| {scenario} | {model_name} | {model_kind} | {label_mode} | {correct} | {incorrect} | {accuracy:.2%} | {avg_inference_ms} | {max_inference_ms} |".format(
+            "| {scenario} | {model_name} | {model_kind} | {label_mode} | {correct} | {incorrect} | {accuracy:.2%} | {avg_inference_ms} | {max_inference_ms} | {avg_embedding_ms} | {avg_predict_ms} | {avg_predict_proba_ms} |".format(
                 scenario=escape_markdown_cell(item.get("scenario", "")),
                 model_name=escape_markdown_cell(item.get("model_name", "")),
                 model_kind=escape_markdown_cell(item.get("model_kind", "")),
@@ -243,6 +309,11 @@ def render_markdown_report(report: dict[str, Any]) -> str:
                 accuracy=item.get("accuracy", 0.0),
                 avg_inference_ms=item.get("average_inference_duration_ms", 0.0),
                 max_inference_ms=item.get("max_inference_duration_ms", 0.0),
+                avg_embedding_ms=item.get("average_logistic_embedding_duration_ms", ""),
+                avg_predict_ms=item.get("average_logistic_classifier_predict_duration_ms", ""),
+                avg_predict_proba_ms=item.get(
+                    "average_logistic_classifier_predict_proba_duration_ms", ""
+                ),
             )
         )
 
@@ -337,6 +408,21 @@ def build_model_summaries(results: list[dict[str, Any]]) -> list[dict[str, Any]]
             for result in model_results
             if result.get("inference_duration_ms") is not None
         ]
+        logistic_embedding_durations = [
+            result["logistic_embedding_duration_ms"]
+            for result in model_results
+            if result.get("logistic_embedding_duration_ms") is not None
+        ]
+        logistic_predict_durations = [
+            result["logistic_classifier_predict_duration_ms"]
+            for result in model_results
+            if result.get("logistic_classifier_predict_duration_ms") is not None
+        ]
+        logistic_predict_proba_durations = [
+            result["logistic_classifier_predict_proba_duration_ms"]
+            for result in model_results
+            if result.get("logistic_classifier_predict_proba_duration_ms") is not None
+        ]
         summaries.append(
             {
                 "scenario": scenario,
@@ -352,6 +438,21 @@ def build_model_summaries(results: list[dict[str, Any]]) -> list[dict[str, Any]]
                 ),
                 "max_inference_duration_ms": (
                     round(max(inference_durations), 2) if inference_durations else None
+                ),
+                "average_logistic_embedding_duration_ms": (
+                    round(mean(logistic_embedding_durations), 2)
+                    if logistic_embedding_durations
+                    else None
+                ),
+                "average_logistic_classifier_predict_duration_ms": (
+                    round(mean(logistic_predict_durations), 2)
+                    if logistic_predict_durations
+                    else None
+                ),
+                "average_logistic_classifier_predict_proba_duration_ms": (
+                    round(mean(logistic_predict_proba_durations), 2)
+                    if logistic_predict_proba_durations
+                    else None
                 ),
             }
         )

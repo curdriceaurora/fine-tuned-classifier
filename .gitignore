@@ -1,8 +1,10 @@
 fine-tuning/outputs/
+logistic_regression/outputs/
+logistic_regression/package-dist/
 fine-tuning/.cache/
 ollama/
 unsloth_compiled_cache
-fine-tuning/data/*.json
+data/*.json
 **/__pycache__
 eval/*.json
 eval/reports/

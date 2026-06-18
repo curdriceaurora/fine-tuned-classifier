@@ -33,13 +33,19 @@ def test_categorize_question(
     model_name = model_target["name"]
     model_kind = model_target["kind"]
     label_mode = model_target["label_mode"]
-    payload = {
-        "model_name": model_name,
-        "question": case["question"],
-        "label_mode": label_mode,
-        "num_predict": num_predict,
-        "think": think,
-    }
+    endpoint = "/classify" if scenario == "logistic-regression" else "/categorize"
+    if scenario == "logistic-regression":
+        payload = {
+            "question": case["question"],
+        }
+    else:
+        payload = {
+            "model_name": model_name,
+            "question": case["question"],
+            "label_mode": label_mode,
+            "num_predict": num_predict,
+            "think": think,
+        }
 
     start = perf_counter()
     status_code = None
@@ -48,11 +54,17 @@ def test_categorize_question(
     inference_duration_ms = None
     ollama_eval_duration_ms = None
     ollama_prompt_eval_duration_ms = None
+    logistic_total_classify_duration_ms = None
+    logistic_embedding_duration_ms = None
+    logistic_classifier_predict_duration_ms = None
+    logistic_classifier_predict_proba_duration_ms = None
+    logistic_artifacts_load_duration_ms = None
+    logistic_category_probabilities = None
     error = None
 
     try:
         with httpx.Client(timeout=120.0) as client:
-            response = client.post(f"{api_base_url}/categorize", json=payload)
+            response = client.post(f"{api_base_url}{endpoint}", json=payload)
         status_code = response.status_code
         response_json = response.json()
         duration_ms = round((perf_counter() - start) * 1000, 2)
@@ -60,9 +72,30 @@ def test_categorize_question(
         if response.is_success:
             predicted_category = response_json.get("category")
             predicted_code = response_json.get("code")
-            ollama_prompt_eval_duration_ms = response_json.get("ollama_prompt_eval_duration_ms")
-            ollama_eval_duration_ms = response_json.get("ollama_eval_duration_ms")
-            inference_duration_ms = get_inference_duration_ms(response_json)
+            if scenario == "logistic-regression":
+                logistic_total_classify_duration_ms = response_json.get(
+                    "total_classify_duration_ms"
+                )
+                logistic_embedding_duration_ms = response_json.get(
+                    "embedding_duration_ms"
+                )
+                logistic_classifier_predict_duration_ms = response_json.get(
+                    "classifier_predict_duration_ms"
+                )
+                logistic_classifier_predict_proba_duration_ms = response_json.get(
+                    "classifier_predict_proba_duration_ms"
+                )
+                logistic_artifacts_load_duration_ms = response_json.get(
+                    "artifacts_load_duration_ms"
+                )
+                logistic_category_probabilities = response_json.get(
+                    "category_probabilities"
+                )
+                inference_duration_ms = logistic_total_classify_duration_ms or duration_ms
+            else:
+                ollama_prompt_eval_duration_ms = response_json.get("ollama_prompt_eval_duration_ms")
+                ollama_eval_duration_ms = response_json.get("ollama_eval_duration_ms")
+                inference_duration_ms = get_inference_duration_ms(response_json)
         else:
             detail = response_json.get("detail", response.text)
             error = detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)
@@ -91,6 +124,16 @@ def test_categorize_question(
             "inference_duration_ms": inference_duration_ms,
             "ollama_prompt_eval_duration_ms": ollama_prompt_eval_duration_ms,
             "ollama_eval_duration_ms": ollama_eval_duration_ms,
+            "logistic_total_classify_duration_ms": logistic_total_classify_duration_ms,
+            "logistic_embedding_duration_ms": logistic_embedding_duration_ms,
+            "logistic_classifier_predict_duration_ms": (
+                logistic_classifier_predict_duration_ms
+            ),
+            "logistic_classifier_predict_proba_duration_ms": (
+                logistic_classifier_predict_proba_duration_ms
+            ),
+            "logistic_artifacts_load_duration_ms": logistic_artifacts_load_duration_ms,
+            "logistic_category_probabilities": logistic_category_probabilities,
             "status_code": status_code,
             "error": error,
         }

@@ -1,0 +1,4 @@
+httpx
+joblib
+scikit-learn
+sentence-transformers

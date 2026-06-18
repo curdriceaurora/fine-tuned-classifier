@@ -16,8 +16,24 @@ services:
     stdin_open: true
     tty: true
 
+  logistic_regression:
+    profiles:
+      - training
+    build:
+      context: .
+      dockerfile: logistic_regression/Dockerfile
+    container_name: category-logistic-regression
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - huggingface-cache:/root/.cache/huggingface
+    environment:
+      - HF_HOME=/root/.cache/huggingface
+    stdin_open: true
+    tty: true
+
   ollama:
-    image: ollama/ollama:0.20.3
+    image: ollama/ollama:0.22.1
     container_name: category-classifier-ollama
     volumes:
       - .:/workspace

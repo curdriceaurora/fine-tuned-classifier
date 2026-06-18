@@ -3,3 +3,7 @@ uvicorn[standard]
 httpx
 pydantic
 pytest
+joblib
+scikit-learn
+sentence-transformers
+openpyxl

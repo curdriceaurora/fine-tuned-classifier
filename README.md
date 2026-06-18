@@ -4,7 +4,7 @@ This repo contains a self-contained workflow for fine-tuning a small classifier 
 
 ## Repo layout
 
-- `fine-tuning/data/category_train.json`: static training dataset
+- `data/category_train.json`: shared static training dataset
 - `fine-tuning/train_categories.py`: QLoRA training script
 - `fine-tuning/export_merged.py`: merges the LoRA adapter into the base model
 - `fine-tuning/Dockerfile`: training image with Unsloth and llama.cpp
@@ -80,7 +80,7 @@ The final Ollama model is created with the same name you pass via `-ModelName`.
 
 Stage user-reported misclassifications in:
 
-- `fine-tuning/data/user_feedback_candidates.json`
+- `data/user_feedback_candidates.json`
 
 Each candidate can include:
 
@@ -97,7 +97,7 @@ Their `curated_training_examples` are injected into `train_records` after the gr
 If you want to persist the trusted feedback examples into the static training dataset ahead of time:
 
 ```powershell
-python fine-tuning/merge_feedback_candidates.py
+python merge_feedback_candidates.py
 ```
 
 ## API
@@ -155,17 +155,15 @@ pip install -r api/requirements.txt
 With `ollama` and `api` running locally, execute the comparison suite:
 
 ```powershell
-python -m pytest eval --baseline-model qwen3:0.6b --finetuned-code-model our-house-qwen3-0.6b --finetuned-category-model our-house-qwen3-0.6b-category-names --num-predict 8
+python -m pytest eval
 ```
 
 The suite will:
 
 1. enumerate every question in `eval/categorization_test_cases.json`
-2. run each case against all four scenarios:
+2. run each case against these scenarios:
    - fine-tuned with opaque short codes
-   - fine-tuned with full category names
-   - base model with full category names
-   - base model with opaque short codes
+   - logistic regression classifier
 3. assert the predicted category matches the expected category
 4. generate comparison reports with accuracy and timing at:
    - `eval/reports/categorization_comparison_report.json`
@@ -175,5 +173,23 @@ Useful options:
 
 ```powershell
 python -m pytest eval --api-base-url http://localhost:8090 --think
-python -m pytest eval --baseline-model qwen3:0.6b --finetuned-code-model my-code-model --finetuned-category-model my-category-model
+python -m pytest eval --num-predict 8
 ```
+
+## Logistic Regression
+
+The `logistic_regression` experiment uses the same training data and trusted feedback flow as the fine-tuning pipeline, but trains a scikit-learn logistic regression classifier on local `sentence-transformers` embeddings.
+
+To avoid Windows dependency issues, the training path runs inside Docker:
+
+```powershell
+.\logistic_regression\run-training.ps1
+```
+
+This builds the `logistic_regression` image and runs the trainer in a container. Artifacts are written to:
+
+- `logistic_regression/outputs/classifier.joblib`
+- `logistic_regression/outputs/classifier_metadata.json`
+- `logistic_regression/outputs/reports`
+
+The API `/classify` endpoint loads that saved classifier and uses the same sentence-transformer embedding model locally inside the API container.

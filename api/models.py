@@ -32,6 +32,24 @@ class CategorizeQuestionResponse(BaseModel):
     ollama_eval_duration_ms: float | None = None
 
 
+class ClassifyQuestionRequest(BaseModel):
+    question: str = Field(..., min_length=1, description="Homeowner question to classify")
+
+
+class ClassifyQuestionResponse(BaseModel):
+    question: str
+    category: str
+    code: str
+    confidence: float
+    category_probabilities: dict[str, float]
+    embedding_model: str
+    total_classify_duration_ms: float | None = None
+    artifacts_load_duration_ms: float | None = None
+    embedding_duration_ms: float | None = None
+    classifier_predict_duration_ms: float | None = None
+    classifier_predict_proba_duration_ms: float | None = None
+
+
 class AvailableModel(BaseModel):
     name: str
     size: int | None = None

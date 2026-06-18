@@ -31,34 +31,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--training-path", type=Path, default=DEFAULT_TRAINING_PATH)
     parser.add_argument("--feedback-path", type=Path, default=DEFAULT_FEEDBACK_PATH)
-    parser.add_argument(
-        "--candidate-id",
-        action="append",
-        dest="candidate_ids",
-        help="Optional candidate id filter. Repeat to merge more than one specific candidate.",
-    )
     return parser.parse_args()
-
-
-def should_merge_candidate(candidate: dict, selected_ids: set[str] | None) -> bool:
-    if selected_ids is not None and candidate["id"] not in selected_ids:
-        return False
-    return True
 
 
 def build_feedback_records(
     feedback_rows: list[dict],
-    candidate_ids: set[str] | None = None,
-) -> tuple[list[dict], list[dict], list[str]]:
+) -> tuple[list[dict], list[dict]]:
     training_records: list[dict] = []
     holdout_records: list[dict] = []
-    selected_candidates: list[str] = []
 
     for candidate in feedback_rows:
-        if not should_merge_candidate(candidate, candidate_ids):
-            continue
-
-        selected_candidates.append(candidate["id"])
         group_id = candidate["proposed_group_id"]
         category = candidate["correct_category"]
 
@@ -84,7 +66,7 @@ def build_feedback_records(
                 }
             )
 
-    return training_records, holdout_records, selected_candidates
+    return training_records, holdout_records
 
 
 def append_unique_records(
@@ -109,14 +91,10 @@ def append_unique_records(
 def merge_feedback_candidates(
     training_rows: list[dict],
     feedback_rows: list[dict],
-    candidate_ids: set[str] | None = None,
-) -> tuple[list[dict], list[str], int]:
-    training_feedback_rows, _, selected_candidates = build_feedback_records(
-        feedback_rows,
-        candidate_ids=candidate_ids,
-    )
+) -> tuple[list[dict], int]:
+    training_feedback_rows, _ = build_feedback_records(feedback_rows)
     merged_rows, merged_count = append_unique_records(training_rows, training_feedback_rows)
-    return merged_rows, selected_candidates, merged_count
+    return merged_rows, merged_count
 
 
 def main() -> None:
@@ -124,21 +102,12 @@ def main() -> None:
 
     training_rows = load_json(args.training_path)
     feedback_rows = load_json(args.feedback_path)
-    selected_ids = set(args.candidate_ids) if args.candidate_ids else None
-    merged_rows, merged_candidates, merged_count = merge_feedback_candidates(
-        training_rows,
-        feedback_rows,
-        candidate_ids=selected_ids,
-    )
+    merged_rows, merged_count = merge_feedback_candidates(training_rows, feedback_rows)
 
     write_json(args.training_path, merged_rows)
 
     print(f"Merged {merged_count} training examples.")
-    if merged_candidates:
-        print("Candidates merged:")
-        for candidate_id in merged_candidates:
-            print(f"- {candidate_id}")
-    else:
+    if merged_count == 0:
         print("No candidates were merged.")
 
 
