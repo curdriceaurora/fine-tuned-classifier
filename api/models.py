@@ -19,6 +19,24 @@ class CategorizeQuestionRequest(BaseModel):
         default=False,
         description="Whether to allow the model to use thinking mode during generation",
     )
+    backend: Literal["ollama", "mlx"] = Field(
+        default="ollama",
+        description=(
+            "Inference backend to use. 'ollama' proxies to a running Ollama server (default, "
+            "unchanged behavior). 'mlx' runs the model in-process via mlx-lm (Apple Silicon "
+            "only, requires api/requirements-mlx.txt to be installed)."
+        ),
+    )
+    constrain_output: bool = Field(
+        default=True,
+        description=(
+            "When backend='ollama' or backend='mlx', constrain decoding to the valid "
+            "category codes/names. For Ollama, this uses a JSON-schema enum compiled "
+            "internally into a grammar. For MLX, this uses an in-process trie-based "
+            "logits processor. The model literally cannot emit a category outside the "
+            "known list."
+        ),
+    )
 
 
 class CategorizeQuestionResponse(BaseModel):
@@ -26,10 +44,17 @@ class CategorizeQuestionResponse(BaseModel):
     question: str
     code: str
     category: str
+    backend: Literal["ollama", "mlx"] = "ollama"
     ollama_total_duration_ms: float | None = None
     ollama_load_duration_ms: float | None = None
     ollama_prompt_eval_duration_ms: float | None = None
     ollama_eval_duration_ms: float | None = None
+    mlx_prompt_tokens: int | None = None
+    mlx_prompt_tok_per_s: float | None = None
+    mlx_generation_tokens: int | None = None
+    mlx_generation_tok_per_s: float | None = None
+    mlx_peak_memory_gb: float | None = None
+    mlx_total_duration_ms: float | None = None
 
 
 class ClassifyQuestionRequest(BaseModel):

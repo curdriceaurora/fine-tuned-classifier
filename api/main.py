@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from pathlib import Path
@@ -7,6 +8,7 @@ import httpx
 import joblib
 from fastapi import FastAPI, HTTPException
 from sentence_transformers import SentenceTransformer
+from starlette.concurrency import run_in_threadpool
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -24,9 +26,14 @@ from api.models import (
     CategorizeQuestionRequest,
     CategorizeQuestionResponse,
 )
+from api import mlx_runtime
 
 
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11499")
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+# Optional: name of a model to eagerly load into the MLX runtime at startup,
+# so the first backend='mlx' request doesn't pay the (multi-second) model
+# load cost. Leave unset to load lazily on first use instead.
+MLX_PRELOAD_MODEL = os.getenv("MLX_PRELOAD_MODEL")
 LOGISTIC_REGRESSION_OUTPUT_DIR = Path(
     os.getenv("LOGISTIC_REGRESSION_OUTPUT_DIR", str(REPO_ROOT / "logistic_regression" / "outputs"))
 )
@@ -78,7 +85,6 @@ def load_classifier_artifacts() -> dict[str, object]:
             detail="Saved logistic regression classifier artifact is missing the classifier object.",
         )
 
-    import json
     metadata_payload = json.loads(LOGISTIC_REGRESSION_METADATA_PATH.read_text(encoding="utf-8"))
     _classifier_cache = {
         "classifier": classifier,
@@ -146,6 +152,46 @@ def normalize_category_prediction(text: str) -> str:
     return cleaned.splitlines()[0].strip().rstrip(":").lower()
 
 
+def build_category_enum_schema(label_mode: str) -> dict:
+    """JSON schema constraining the model's output to exactly one valid
+    category code/name. Passed as Ollama's `format` field, which compiles
+    it into a grammar internally (GBNF-equivalent constrained decoding)
+    so the model literally cannot emit a category outside this list --
+    eliminates the "invents a new category" failure mode at the decoding
+    level rather than relying on training alone to prevent it."""
+    if label_mode == "category":
+        values = sorted(VALID_CATEGORIES)
+    else:
+        values = sorted(set(CATEGORY_OUTPUT_CODES.values()))
+    return {"type": "string", "enum": values}
+
+
+def extract_constrained_prediction(raw_response: str, label_mode: str) -> tuple[str | None, str | None]:
+    """Parse a grammar-constrained Ollama response.
+
+    When `format` is set to an enum schema, Ollama's `response` field is a
+    JSON-encoded string (e.g. '"AC"'), not free text with a trailing
+    'Code:'/'Category:' marker. Returns (None, None) on any parse issue so
+    the caller can fall back to extract_prediction().
+    """
+    try:
+        value = json.loads(raw_response.strip())
+    except (ValueError, AttributeError):
+        return None, None
+    if not isinstance(value, str):
+        return None, None
+
+    if label_mode == "category":
+        if value not in VALID_CATEGORIES:
+            return None, None
+        return value, CATEGORY_OUTPUT_CODES[value]
+
+    category = OUTPUT_CODE_TO_CATEGORY.get(value)
+    if category is None:
+        return None, value
+    return category, value
+
+
 def extract_prediction(raw_response: str, label_mode: str) -> tuple[str | None, str | None]:
     marker = "Category:" if label_mode == "category" else "Code:"
     response_suffix = raw_response.split(marker)[-1].strip()
@@ -166,6 +212,8 @@ def extract_prediction(raw_response: str, label_mode: str) -> tuple[str | None, 
 @app.on_event("startup")
 async def startup_event() -> None:
     warm_logistic_regression_runtime()
+    if MLX_PRELOAD_MODEL:
+        await run_in_threadpool(mlx_runtime.preload, MLX_PRELOAD_MODEL)
 
 
 @app.get("/models", response_model=AvailableModelsResponse)
@@ -203,6 +251,10 @@ async def categorize_question(
         label_mode=request.label_mode,
     )
 
+    if request.backend == "mlx":
+        return await categorize_with_mlx(request, prompt)
+
+    effective_num_predict = request.num_predict
     payload = {
         "model": request.model_name,
         "prompt": prompt,
@@ -210,9 +262,18 @@ async def categorize_question(
         "think": request.think,
         "options": {
             "temperature": 0,
-            "num_predict": request.num_predict,
+            "num_predict": effective_num_predict,
         },
     }
+
+    if request.constrain_output:
+        payload["format"] = build_category_enum_schema(request.label_mode)
+        # The constrained output is JSON-quoted (e.g. '"AC"'), so it needs a
+        # couple more tokens of headroom than the bare label would. The
+        # grammar itself still forces an early stop once a valid value is
+        # complete -- this only raises the ceiling, it doesn't pad the output.
+        effective_num_predict = max(request.num_predict, 16)
+        payload["options"]["num_predict"] = effective_num_predict
 
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
@@ -241,7 +302,15 @@ async def categorize_question(
 
     ollama_response = response.json()
     raw_response = ollama_response.get("response", "")
-    category, code = extract_prediction(raw_response, request.label_mode)
+
+    category, code = (None, None)
+    if request.constrain_output:
+        category, code = extract_constrained_prediction(raw_response, request.label_mode)
+    if category is None:
+        # Either constrain_output was off, or (defensively) the constrained
+        # parse failed for some reason -- fall back to the original
+        # marker-stripping parser, which also handles unconstrained free text.
+        category, code = extract_prediction(raw_response, request.label_mode)
     if category is None:
         invalid_value = code if request.label_mode == "code" else raw_response.strip()
         detail_prefix = (
@@ -262,10 +331,84 @@ async def categorize_question(
         question=request.question,
         code=code,
         category=category,
+        backend="ollama",
         ollama_total_duration_ms=nanos_to_ms(ollama_response.get("total_duration")),
         ollama_load_duration_ms=nanos_to_ms(ollama_response.get("load_duration")),
         ollama_prompt_eval_duration_ms=nanos_to_ms(ollama_response.get("prompt_eval_duration")),
         ollama_eval_duration_ms=nanos_to_ms(ollama_response.get("eval_duration")),
+    )
+
+
+async def categorize_with_mlx(
+    request: CategorizeQuestionRequest,
+    prompt: str,
+) -> CategorizeQuestionResponse:
+    """backend='mlx' path: in-process generation via api/mlx_runtime.py.
+
+    Note `prompt` here is the same raw, non-chat-templated string used for
+    the ollama path -- this is intentional, see mlx_runtime.py's module
+    docstring for why a chat template must NOT be applied.
+    """
+    mlx_start = perf_counter()
+    effective_num_predict = request.num_predict
+    if request.constrain_output:
+        effective_num_predict = max(effective_num_predict, 16)
+
+    try:
+        result = await run_in_threadpool(
+            mlx_runtime.generate_sync,
+            request.model_name,
+            prompt,
+            effective_num_predict,
+            request.constrain_output,
+            request.label_mode,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"MLX generation failed: {exc}") from exc
+    mlx_total_duration_ms = round((perf_counter() - mlx_start) * 1000, 2)
+
+    category, code = (None, None)
+    if request.constrain_output:
+        val = result.text.strip()
+        if request.label_mode == "category":
+            if val in VALID_CATEGORIES:
+                category, code = val, CATEGORY_OUTPUT_CODES[val]
+        else:
+            category = OUTPUT_CODE_TO_CATEGORY.get(val)
+            if category is not None:
+                code = val
+
+    if category is None:
+        category, code = extract_prediction(result.text, request.label_mode)
+    if category is None:
+        invalid_value = code if request.label_mode == "code" else result.text.strip()
+        detail_prefix = (
+            "MLX returned an unknown category name"
+            if request.label_mode == "category"
+            else "MLX returned an unknown category code"
+        )
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"{detail_prefix} {invalid_value!r} "
+                f"from response {result.text!r}"
+            ),
+        )
+
+    return CategorizeQuestionResponse(
+        model_name=request.model_name,
+        question=request.question,
+        code=code,
+        category=category,
+        backend="mlx",
+        mlx_prompt_tokens=result.prompt_tokens,
+        mlx_prompt_tok_per_s=round(result.prompt_tok_per_s, 2),
+        mlx_generation_tokens=result.generation_tokens,
+        mlx_generation_tok_per_s=round(result.generation_tok_per_s, 2),
+        mlx_peak_memory_gb=round(result.peak_memory_gb, 4),
+        mlx_total_duration_ms=mlx_total_duration_ms,
     )
 
 

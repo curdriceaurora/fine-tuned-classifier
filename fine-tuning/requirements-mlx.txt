@@ -1,0 +1,14 @@
+# MLX training/inference path (Apple Silicon only — M1/M2/M3/M4/M5).
+# Install in a bare-metal venv on the Mac, NOT inside the CUDA Dockerfile:
+#
+#   python3 -m venv .venv-mlx
+#   source .venv-mlx/bin/activate
+#   pip install -r fine-tuning/requirements-mlx.txt
+#
+# Deliberately does NOT include unsloth, bitsandbytes, trl, or a CUDA build
+# of torch — those are CUDA-only and unrelated to this path.
+
+mlx
+mlx-lm
+pyyaml
+scikit-learn

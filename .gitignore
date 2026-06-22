@@ -8,3 +8,4 @@ data/*.json
 **/__pycache__
 eval/*.json
 eval/reports/
+MLX_ENABLEMENT.md

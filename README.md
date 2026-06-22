@@ -17,6 +17,10 @@ This repo contains a self-contained workflow for fine-tuning a small classifier 
 - Docker Desktop with NVIDIA GPU support enabled
 - PowerShell
 
+For Apple Silicon Macs (no NVIDIA GPU), see the "MLX Backend (Apple Silicon)"
+section below for an MLX-native training/export path that doesn't require
+Docker or CUDA.
+
 ## Build the training image
 
 From the repo root:
@@ -193,3 +197,28 @@ This builds the `logistic_regression` image and runs the trainer in a container.
 - `logistic_regression/outputs/reports`
 
 The API `/classify` endpoint loads that saved classifier and uses the same sentence-transformer embedding model locally inside the API container.
+
+## MLX Backend (Apple Silicon)
+
+On Apple Silicon (M-series Macs), you can run both the fine-tuning pipeline and API inference natively using MLX (no Docker, no CUDA — Docker Desktop on Mac can't pass through Metal anyway).
+
+### Native Training Pipeline
+To run the native MLX training, fusing, and export pipeline on macOS:
+```bash
+./run_mlx_pipeline.sh our-house-qwen3-0.6b-mlx "Qwen/Qwen3-0.6B" code mlx
+```
+Args are positional, in order: model name, base model, label mode, serve-via (`ollama` or `mlx`) — all optional, defaulting to `our-house-qwen3-0.6b-mlx` / `Qwen/Qwen3-0.6B` / `code` / `ollama`. This wrapper sets up `.venv-mlx`, installs dependencies, then runs the actual pipeline.
+
+To skip the setup and call the pipeline directly with named flags instead, use `fine-tuning/run-finetune-pipeline-mlx.sh --model-name <name> --base-model <hf-repo> --label-mode code|category --serve-via ollama|mlx --quantization Q4_K_M`.
+
+### In-Process serving
+Install the MLX-serving dependencies:
+```bash
+pip install -r api/requirements-mlx.txt
+```
+
+When submitting a request to the `/categorize` endpoint, set `"backend": "mlx"`. The API loads the MLX model once into memory and runs inference directly inside the FastAPI process rather than proxying to Ollama.
+
+- **Performance**: In-process MLX serving is **~2.5x faster** than Ollama (post-warmup latency of ~80ms vs ~198ms) with extremely low latency variance.
+- **Constrained Decoding**: When `"constrain_output": true` (default), the MLX path uses an in-process, trie-based logits processor to restrict next-token selection to only valid category codes or names and forces EOS immediately upon completion.
+

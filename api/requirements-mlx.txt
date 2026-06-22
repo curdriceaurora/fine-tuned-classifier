@@ -1,0 +1,10 @@
+# Optional extra requirements for backend='mlx' support in api/main.py.
+#
+# Apple Silicon (M-series) only. Not included in api/requirements.txt because
+# that file is also used in non-Mac contexts (e.g. Docker/Linux deployments)
+# where mlx/mlx-lm cannot be installed.
+#
+# Install alongside the base requirements:
+#   pip install -r api/requirements.txt -r api/requirements-mlx.txt
+mlx
+mlx-lm
